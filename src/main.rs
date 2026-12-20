@@ -106,7 +106,7 @@ fn main() {
     let mut window = Window::new(&viewer.title(), width, height, WindowOptions {
         resize: false, ..WindowOptions::default()
     }).unwrap_or_else(|e| { eprintln!("Cannot open X11 window: {e}"); std::process::exit(1); });
-    window.limit_update_rate(Some(Duration::from_micros(33_333)));
+    window.set_fps_target(30);
     let mut last_slide = Instant::now();
     let mut slideshow = false;
 
@@ -124,8 +124,8 @@ fn main() {
                     if let Err(e) = viewer.load(prev) { eprintln!("Error: {e}"); }
                     changed = true;
                 }
-                Key::Equal | Key::NumPadAdd => { viewer.fit = false; viewer.zoom = (viewer.zoom * 1.2).min(8.0); changed = true; }
-                Key::Minus | Key::NumPadSubtract => { viewer.fit = false; viewer.zoom = (viewer.zoom / 1.2).max(0.1); changed = true; }
+                Key::Equal => { viewer.fit = false; viewer.zoom = (viewer.zoom * 1.2).min(8.0); changed = true; }
+                Key::Minus => { viewer.fit = false; viewer.zoom = (viewer.zoom / 1.2).max(0.1); changed = true; }
                 Key::F => { viewer.fit = true; changed = true; }
                 Key::Key1 => { viewer.fit = false; viewer.zoom = 1.0; changed = true; }
                 Key::R => { viewer.rotated = (viewer.rotated + 1) % 4; changed = true; }
