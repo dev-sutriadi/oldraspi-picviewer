@@ -1,0 +1,47 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-armv6:
+    name: Build ARMv6 musl binary
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust target and cross
+        run: |
+          rustup target add arm-unknown-linux-musleabihf
+          cargo install cross --locked
+
+      - name: Build optimized binary
+        run: |
+          cross build --release --target arm-unknown-linux-musleabihf
+          mkdir -p dist
+          cp target/arm-unknown-linux-musleabihf/release/oldraspi-picture-viewer \
+            dist/oldraspi-picture-viewer-armv6-musl
+          chmod +x dist/oldraspi-picture-viewer-armv6-musl
+          file dist/oldraspi-picture-viewer-armv6-musl
+          llvm-size dist/oldraspi-picture-viewer-armv6-musl || true
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oldraspi-picture-viewer-armv6-musl
+          path: dist/oldraspi-picture-viewer-armv6-musl
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/oldraspi-picture-viewer-armv6-musl
