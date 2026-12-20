@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-armv6:
-    name: Build ARMv6 musl binary
+    name: Build ARMv6 Alpine binary
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -22,21 +22,37 @@ jobs:
           rustup target add arm-unknown-linux-musleabihf
           cargo install cross --locked
 
-      - name: Build optimized binary
+      - name: Build for Raspberry Pi 1 (ARM1176JZF-S, musl)
+        env:
+          RUSTFLAGS: "-C target-cpu=arm1176jzf-s -C target-feature=-crt-static"
         run: |
           cross build --release --target arm-unknown-linux-musleabihf
           mkdir -p dist
           cp target/arm-unknown-linux-musleabihf/release/oldraspi-picture-viewer \
             dist/oldraspi-picture-viewer-armv6-musl
           chmod +x dist/oldraspi-picture-viewer-armv6-musl
+
+      - name: Verify ELF architecture and musl interpreter
+        run: |
           file dist/oldraspi-picture-viewer-armv6-musl
-          llvm-size dist/oldraspi-picture-viewer-armv6-musl || true
+          readelf -h dist/oldraspi-picture-viewer-armv6-musl | grep -E 'Class:|Machine:|Flags:'
+          readelf -l dist/oldraspi-picture-viewer-armv6-musl | grep -F 'Requesting program interpreter: /lib/ld-musl-armhf.so.1'
+          readelf -d dist/oldraspi-picture-viewer-armv6-musl | grep NEEDED || true
+
+      - name: Package binary and SHA-256
+        run: |
+          tar -C dist -czf dist/oldraspi-picture-viewer-armv6-musl.tar.gz oldraspi-picture-viewer-armv6-musl
+          cd dist
+          sha256sum oldraspi-picture-viewer-armv6-musl.tar.gz > oldraspi-picture-viewer-armv6-musl.tar.gz.sha256
+          ls -lh
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: oldraspi-picture-viewer-armv6-musl
-          path: dist/oldraspi-picture-viewer-armv6-musl
+          path: |
+            dist/oldraspi-picture-viewer-armv6-musl.tar.gz
+            dist/oldraspi-picture-viewer-armv6-musl.tar.gz.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -44,4 +60,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: dist/oldraspi-picture-viewer-armv6-musl
+          files: |
+            dist/oldraspi-picture-viewer-armv6-musl.tar.gz
+            dist/oldraspi-picture-viewer-armv6-musl.tar.gz.sha256
