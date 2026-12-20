@@ -106,7 +106,7 @@ fn main() {
     let mut window = Window::new(&viewer.title(), width, height, WindowOptions {
         resize: false, ..WindowOptions::default()
     }).unwrap_or_else(|e| { eprintln!("Cannot open X11 window: {e}"); std::process::exit(1); });
-    window.set_fps_target(30);
+    window.limit_update_rate(Some(Duration::from_micros(33_333)));
     let mut last_slide = Instant::now();
     let mut slideshow = false;
 
