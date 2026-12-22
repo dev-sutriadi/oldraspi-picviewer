@@ -1,6 +1,6 @@
 # OldRaspi Picture Viewer
 
-A small, keyboard-driven picture viewer for Alpine Linux on Raspberry Pi 1 (ARMv6) with X11.
+A lightweight, keyboard-driven image viewer for Alpine Linux on Raspberry Pi 1 (ARMv6) with X11. The window and framebuffer output use the same pure-Rust x11rb backend as RFM; no GTK, Qt, Xlib, or GPU toolkit is required.
 
 ## Features
 
@@ -9,7 +9,8 @@ A small, keyboard-driven picture viewer for Alpine Linux on Raspberry Pi 1 (ARMv
 - Fit-to-window, 100% and zoom controls
 - 90-degree rotation
 - Optional slideshow
-- No GTK, Qt, database or background service
+- X11 window size adapts to the active display resolution
+- CPU framebuffer rendering; redraws only when the image or window needs it
 
 ## Keyboard
 
@@ -27,22 +28,18 @@ A small, keyboard-driven picture viewer for Alpine Linux on Raspberry Pi 1 (ARMv
 ## Run
 
 ```sh
-./oldraspi-picture-viewer-armv6-musl /path/to/image.jpg
+rpv /path/to/image.jpg
 ```
 
-The viewer scans only the image's parent directory for supported files. It does not recursively scan folders.
+The viewer scans only the image's parent directory for supported files. It does not recursively scan folders. RFM can invoke rpv directly for supported image files.
 
 ## Alpine Linux runtime
 
-Install X11 libraries if they are not already present:
-
-```sh
-apk add libx11 libxext libxrandr libxcursor libxinerama libxi
-```
+RPV connects directly to the active X server using the X11 socket and the current session's X authority. It does not require Xlib runtime packages. The X server must be available to the user running RPV.
 
 ## Build
 
-The GitHub Actions workflow builds an ARMv6 hard-float musl binary and publishes it when a version tag (for example `v0.1.0`) is pushed.
+The GitHub Actions workflow builds an ARMv6 hard-float musl binary for Raspberry Pi 1 and publishes a prerelease for each successful main-branch build.
 
 ## License
 
