@@ -44,3 +44,7 @@ The GitHub Actions workflow builds an ARMv6 hard-float musl binary for Raspberry
 ## License
 
 MIT
+
+## Project responsibilities
+
+See [PROJECT-RESPONSIBILITIES.md](PROJECT-RESPONSIBILITIES.md) for this repository's ownership, work boundaries, release requirements, and hand-off rules within the Raspi + Alpine + Rust App ecosystem.
