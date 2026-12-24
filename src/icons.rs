@@ -2,7 +2,6 @@
 
 use crate::chrome::Cmd;
 pub use ruztpi_icons::color;
-pub use ruztpi_icons::CHECK;
 use ruztpi_icons::*;
 
 

@@ -198,13 +198,12 @@ dependencies = [
 
 [[package]]
 name = "oldraspi-picture-viewer"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
- "ab_glyph",
  "image",
- "memmap2",
  "ruztpi-dialog",
  "ruztpi-icons",
+ "ruztpi-ui",
  "x11rb",
 ]
 
@@ -251,18 +250,27 @@ dependencies = [
 
 [[package]]
 name = "ruztpi-dialog"
-version = "0.1.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.1.0#9942a91800fd6ed5eff076db6e11bfd721289330"
+version = "0.2.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.2.0#320baccfac014a2ab85202007bbb39a7ac07ceff"
+dependencies = [
+ "ruztpi-icons",
+ "ruztpi-ui",
+]
+
+[[package]]
+name = "ruztpi-icons"
+version = "0.2.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.2.0#320baccfac014a2ab85202007bbb39a7ac07ceff"
+
+[[package]]
+name = "ruztpi-ui"
+version = "0.2.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.2.0#320baccfac014a2ab85202007bbb39a7ac07ceff"
 dependencies = [
  "ab_glyph",
  "memmap2",
  "ruztpi-icons",
 ]
-
-[[package]]
-name = "ruztpi-icons"
-version = "0.1.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.1.0#9942a91800fd6ed5eff076db6e11bfd721289330"
 
 [[package]]
 name = "simd-adler32"
