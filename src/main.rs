@@ -2,7 +2,6 @@ mod chrome;
 mod draw;
 mod icons;
 mod load;
-mod open;
 mod ruztpi;
 mod view;
 mod x;
@@ -10,7 +9,7 @@ mod x;
 use chrome::{tr, Chrome, Cmd, Hit, Part, ScrollBar, State, BAR};
 use draw::{Canvas, Fonts, Rect, DARK, FACE, LINE_H};
 use image::{imageops, RgbImage};
-use open::{OpenDialog, Outcome};
+use ruztpi_dialog::{FileDialog, FileIcon, Outcome};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -81,7 +80,7 @@ impl Viewer {
 }
 
 enum Dialog {
-    Open(OpenDialog),
+    Open(Box<FileDialog>),
     /// Whether the OK button is held down.
     About(bool),
 }
@@ -326,8 +325,12 @@ impl App {
                     .map(Path::to_path_buf)
                     .or_else(|| env::var_os("HOME").map(PathBuf::from))
                     .unwrap_or_else(|| PathBuf::from("/"));
-                let dialog = Dialog::Open(OpenDialog::new(dir));
-                self.show_dialog(dialog, (open::W, open::H), tr("Buka", "Open"))?;
+                let files = FileDialog::open(&dir)
+                    .extensions(&["jpg", "jpeg", "png", "bmp", "gif"])
+                    .type_label("JPEG, PNG, BMP, GIF")
+                    .icon(FileIcon::Picture);
+                let dialog = Dialog::Open(Box::new(files));
+                self.show_dialog(dialog, (ruztpi_dialog::WIDTH, ruztpi_dialog::HEIGHT), tr("Buka", "Open"))?;
             }
             Cmd::Previous => self.step(false)?,
             Cmd::Next => self.step(true)?,
@@ -535,7 +538,7 @@ impl App {
         match outcome {
             Outcome::Stay => Ok(()),
             Outcome::Cancel => self.close_dialog(),
-            Outcome::Open(path) => {
+            Outcome::Accept(path) => {
                 self.close_dialog()?;
                 let (files, index) = load::collect_files(&path);
                 self.viewer.files = files;
@@ -654,7 +657,7 @@ impl App {
         let Some((surface, dialog)) = &mut self.dialog else { return };
         let (c, f) = (&mut surface.canvas, &mut self.fonts);
         match dialog {
-            Dialog::Open(d) => d.draw(c, f),
+            Dialog::Open(d) => c.px.copy_from_slice(d.render()),
             Dialog::About(held) => {
                 c.fill(Rect::new(0, 0, c.w, c.h), FACE);
                 for (i, &px) in icons::app_icon()[260..].iter().enumerate() {
@@ -672,7 +675,7 @@ impl App {
                     f.text(c, 68, 18 + i as i32 * 18, line, DARK);
                 }
                 c.rule(10, 100, c.w - 20);
-                open::button(c, f, ABOUT_OK, "OK", *held);
+                draw::button(c, f, ABOUT_OK, "OK", *held);
             }
         }
     }
