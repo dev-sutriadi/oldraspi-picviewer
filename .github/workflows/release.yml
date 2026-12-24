@@ -3,15 +3,32 @@ name: Build and Release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+# Two pushes in quick succession must not race to create the same tag.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run tests
+        run: cargo test --locked
+
   build-armv6:
     name: Build ARMv6 Alpine binary
+    needs: test
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -26,7 +43,7 @@ jobs:
         env:
           RUSTFLAGS: "-C target-cpu=arm1176jzf-s -C target-feature=-crt-static"
         run: |
-          cross build --release --target arm-unknown-linux-musleabihf
+          cross build --locked --release --target arm-unknown-linux-musleabihf
           mkdir -p dist
           cp target/arm-unknown-linux-musleabihf/release/oldraspi-picture-viewer \
             dist/oldraspi-picture-viewer-armv6-musl
@@ -55,29 +72,35 @@ jobs:
             dist/oldraspi-picture-viewer-armv6-musl.tar.gz.sha256
           if-no-files-found: error
 
-      # Create an immutable beta tag only after the ARMv6 build and ELF checks pass.
-      - name: Create beta tag from successful main build
-        id: create_beta_tag
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      # Cargo.toml decides the version. A version that already has a tag publishes nothing,
+      # and a tag is created only after the tests, the ARMv6 build and the ELF checks pass.
+      - name: Create release tag for a new version
+        id: tag
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
-          RELEASE_TAG="v0.1.0-beta.${GITHUB_RUN_NUMBER}"
-          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Tag $RELEASE_TAG already exists; refusing to move or overwrite it."
-            exit 1
+          VERSION="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          RELEASE_TAG="v$VERSION"
+          status=0
+          git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "$RELEASE_TAG is already published; nothing to release."
+            exit 0
+          elif [ "$status" -ne 2 ]; then
+            exit "$status"
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$RELEASE_TAG" "$GITHUB_SHA" -m "OldRaspi Picture Viewer $RELEASE_TAG"
           git push origin "refs/tags/$RELEASE_TAG"
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "name=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || steps.create_beta_tag.outputs.tag != ''
+        if: steps.tag.outputs.name != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.create_beta_tag.outputs.tag || github.ref_name }}
+          tag_name: ${{ steps.tag.outputs.name }}
           target_commitish: ${{ github.sha }}
-          prerelease: ${{ github.ref == 'refs/heads/main' }}
+          prerelease: ${{ contains(steps.tag.outputs.name, '-') }}
           generate_release_notes: true
           files: |
             dist/oldraspi-picture-viewer-armv6-musl.tar.gz

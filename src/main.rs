@@ -1,10 +1,16 @@
-use image::{imageops::FilterType, DynamicImage, GenericImageView};
+mod load;
+mod message;
+mod view;
+
+use ab_glyph::FontVec;
+use image::{imageops, RgbImage};
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
+use view::View;
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::{xproto::*, Event},
@@ -17,100 +23,76 @@ const MIN_WIDTH: usize = 320;
 const MIN_HEIGHT: usize = 240;
 const SLIDE_INTERVAL: Duration = Duration::from_secs(3);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const ZOOM_STEP: f32 = 1.2;
+/// Share of the window that one Shift+arrow press moves.
+const PAN_STEP: f32 = 0.25;
 
 struct Viewer {
     files: Vec<PathBuf>,
     index: usize,
-    image: DynamicImage,
-    zoom: f32,
-    fit: bool,
-    rotated: u8,
+    /// The decoded image as shown, rotation included, or why it cannot be shown.
+    image: Result<RgbImage, String>,
+    font: Option<FontVec>,
 }
 
 impl Viewer {
-    fn open(files: Vec<PathBuf>, index: usize) -> Result<Self, String> {
-        let image = image::open(&files[index])
-            .map_err(|e| format!("{}: {e}", files[index].display()))?;
-        Ok(Self { files, index, image, zoom: 1.0, fit: true, rotated: 0 })
+    fn open(files: Vec<PathBuf>, index: usize) -> Self {
+        let mut viewer = Self { files, index, image: Err(String::new()), font: None };
+        viewer.load(index);
+        viewer
     }
 
-    fn load(&mut self, index: usize) -> Result<(), String> {
-        let image = image::open(&self.files[index])
-            .map_err(|e| format!("{}: {e}", self.files[index].display()))?;
-        self.image = image;
+    /// Always moves to `index`: a broken file shows its error and never blocks navigation.
+    fn load(&mut self, index: usize) {
         self.index = index;
-        self.zoom = 1.0;
-        self.fit = true;
-        self.rotated = 0;
-        Ok(())
+        // Free the old image first; two large photos may not fit in memory together.
+        self.image = Err(String::new());
+        self.image = load::decode(&self.files[index]);
+        if let Err(error) = &self.image {
+            eprintln!("rpv: {}: {error}", self.files[index].display());
+            if self.font.is_none() {
+                self.font = message::load_font();
+            }
+        }
     }
 
-    fn dimensions(&self) -> (u32, u32) {
-        let (w, h) = self.image.dimensions();
-        if self.rotated % 2 == 1 { (h, w) } else { (w, h) }
+    fn next(&self) -> usize {
+        (self.index + 1) % self.files.len()
+    }
+
+    fn previous(&self) -> usize {
+        (self.index + self.files.len() - 1) % self.files.len()
+    }
+
+    fn rotate(&mut self) {
+        if let Ok(image) = &mut self.image {
+            *image = imageops::rotate90(image);
+        }
+    }
+
+    fn name(&self) -> String {
+        let path = &self.files[self.index];
+        path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
     }
 
     fn title(&self) -> String {
-        let name = self.files[self.index].file_name().unwrap_or_default().to_string_lossy();
-        let (w, h) = self.dimensions();
-        format!("OldRaspi Picture Viewer - {name} ({w}x{h}) [{}/{}]",
-            self.index + 1, self.files.len())
+        let size = match &self.image {
+            Ok(image) => format!("{}x{}", image.width(), image.height()),
+            Err(_) => "cannot open".into(),
+        };
+        format!("OldRaspi Picture Viewer - {} ({size}) [{}/{}]",
+            self.name(), self.index + 1, self.files.len())
     }
 
-    fn render(&self, width: usize, height: usize) -> Vec<u32> {
-        let mut output = vec![0x001b1f24; width * height];
-        let mut image = match self.rotated {
-            1 => self.image.rotate90(),
-            2 => self.image.rotate180(),
-            3 => self.image.rotate270(),
-            _ => self.image.clone(),
-        };
-        let (iw, ih) = image.dimensions();
-        let scale = if self.fit {
-            (width as f32 / iw as f32).min(height as f32 / ih as f32)
-        } else { self.zoom };
-        let rw = ((iw as f32 * scale).round() as u32).max(1).min(width as u32);
-        let rh = ((ih as f32 * scale).round() as u32).max(1).min(height as u32);
-        image = image.resize_exact(rw, rh, FilterType::Triangle);
-        let rgb = image.to_rgb8();
-        let left = (width - rw as usize) / 2;
-        let top = (height - rh as usize) / 2;
-        for y in 0..rh as usize {
-            for x in 0..rw as usize {
-                let p = rgb.get_pixel(x as u32, y as u32);
-                output[(top + y) * width + left + x] =
-                    ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
+    fn render(&self, view: &View) -> Vec<u32> {
+        match &self.image {
+            Ok(image) => view.render(image),
+            Err(error) => {
+                let text = format!("Cannot open {}\n{error}", self.name());
+                message::render(self.font.as_ref(), &text, view.width, view.height)
             }
         }
-        output
     }
-}
-
-fn supported(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
-        Some("jpg" | "jpeg" | "png" | "bmp" | "gif")
-    )
-}
-
-fn collect_files(input: &Path) -> Result<(Vec<PathBuf>, usize), String> {
-    let absolute = fs::canonicalize(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    if !absolute.is_file() {
-        return Err(format!("Not a regular image file: {}", absolute.display()));
-    }
-    let dir = absolute.parent().ok_or("Cannot determine image directory")?;
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && supported(p))
-        .collect();
-    files.sort();
-    let index = files.iter().position(|p| p == &absolute).ok_or("Unsupported image format")?;
-    if files.is_empty() {
-        return Err("No supported images found".into());
-    }
-    Ok((files, index))
 }
 
 #[derive(Clone, Copy)]
@@ -236,7 +218,12 @@ fn key_symbol(
     let per = mapping.keysyms_per_keycode as usize;
     let base = keycode.saturating_sub(min) as usize * per;
     let column = if shift && per > 1 { 1 } else { 0 };
-    Ok(mapping.keysyms.get(base + column).copied().unwrap_or(0))
+    let symbol = |column: usize| mapping.keysyms.get(base + column).copied().unwrap_or(0);
+    // Keys such as the arrows have no separate Shift symbol.
+    Ok(match symbol(column) {
+        0 => symbol(0),
+        shifted => shifted,
+    })
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -244,20 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("Usage: rpv <image-file>");
         std::process::exit(2);
     };
-    let (files, index) = match collect_files(Path::new(&argument)) {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("rpv: {error}");
-            std::process::exit(1);
-        }
-    };
-    let mut viewer = match Viewer::open(files, index) {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("rpv: {error}");
-            std::process::exit(1);
-        }
-    };
+    let (files, index) = load::collect_files(Path::new(&argument));
+    let mut viewer = Viewer::open(files, index);
 
     let (conn, screen_num) = x11rb::connect(None)
         .map_err(|e| format!("Cannot connect to X11 (DISPLAY): {e}"))?;
@@ -267,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let max_width = (screen.width_in_pixels as usize).min(MAX_WIDTH).max(1);
     let max_height = (screen.height_in_pixels as usize).min(MAX_HEIGHT).max(1);
-    let (image_width, image_height) = viewer.dimensions();
+    let (image_width, image_height) = viewer.image.as_ref().map_or((0, 0), |image| image.dimensions());
     let width = (image_width as usize).min(max_width).max(MIN_WIDTH.min(max_width));
     let height = (image_height as usize).min(max_height).max(MIN_HEIGHT.min(max_height));
     let x = (screen.width_in_pixels as i32 - width as i32).max(0) / 2;
@@ -280,7 +255,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         width as u16, height as u16, 0, WindowClass::INPUT_OUTPUT, 0,
         &CreateWindowAux::new()
             .background_pixel(screen.black_pixel)
-            .event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::STRUCTURE_NOTIFY),
+            .event_mask(
+                EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::STRUCTURE_NOTIFY
+                    | EventMask::BUTTON_PRESS | EventMask::BUTTON1_MOTION,
+            ),
     )?;
     conn.create_gc(gc, window, &CreateGCAux::new())?;
 
@@ -293,6 +271,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     conn.map_window(window)?;
     conn.flush()?;
 
+    let mut view = View::new(width, height);
+    let mut drag = (0i16, 0i16);
     let mut last_slide = Instant::now();
     let mut slideshow = false;
     let mut redraw = true;
@@ -304,38 +284,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::ClientMessage(message)
                     if message.data.as_data32()[0] == delete_window => running = false,
                 Event::Expose(_) => redraw = true,
+                Event::ConfigureNotify(event) => {
+                    let size = (usize::from(event.width).max(1), usize::from(event.height).max(1));
+                    if size != (view.width, view.height) {
+                        view.resize(viewer.image.as_ref().ok(), size.0, size.1);
+                        redraw = true;
+                    }
+                }
+                Event::ButtonPress(button) if button.detail == 1 => {
+                    drag = (button.event_x, button.event_y);
+                }
+                Event::MotionNotify(motion) => {
+                    if let Ok(image) = &viewer.image {
+                        let dx = f32::from(drag.0) - f32::from(motion.event_x);
+                        let dy = f32::from(drag.1) - f32::from(motion.event_y);
+                        redraw |= view.pan(image, dx, dy);
+                    }
+                    drag = (motion.event_x, motion.event_y);
+                }
                 Event::KeyPress(key) => {
                     let state = u16::from(key.state);
-                    let symbol = key_symbol(&conn, key.detail, state & 1 != 0)?;
+                    let shift = state & 1 != 0;
+                    let symbol = key_symbol(&conn, key.detail, shift)?;
+                    let step = (view.width as f32 * PAN_STEP, view.height as f32 * PAN_STEP);
                     let mut changed = false;
-                    match symbol {
-                        0xff53 | 0x6e | 0x4e => {
-                            let next = (viewer.index + 1) % viewer.files.len();
-                            if let Err(error) = viewer.load(next) { eprintln!("rpv: {error}"); }
+                    match (symbol, &viewer.image) {
+                        (0xff51, Ok(image)) if shift => redraw |= view.pan(image, -step.0, 0.0),
+                        (0xff53, Ok(image)) if shift => redraw |= view.pan(image, step.0, 0.0),
+                        (0xff52, Ok(image)) => redraw |= view.pan(image, 0.0, -step.1),
+                        (0xff54, Ok(image)) => redraw |= view.pan(image, 0.0, step.1),
+                        (0xff53 | 0x6e | 0x4e, _) => {
+                            viewer.load(viewer.next());
+                            view.fit();
                             changed = true;
                         }
-                        0xff51 | 0x70 | 0x50 => {
-                            let previous = if viewer.index == 0 {
-                                viewer.files.len() - 1
-                            } else { viewer.index - 1 };
-                            if let Err(error) = viewer.load(previous) { eprintln!("rpv: {error}"); }
+                        (0xff51 | 0x70 | 0x50, _) => {
+                            viewer.load(viewer.previous());
+                            view.fit();
                             changed = true;
                         }
-                        0x66 | 0x46 => { viewer.fit = true; changed = true; }
-                        0x31 => { viewer.fit = false; viewer.zoom = 1.0; changed = true; }
-                        0x2b | 0x3d => {
-                            viewer.fit = false;
-                            viewer.zoom = (viewer.zoom * 1.2).min(8.0);
+                        (0x66 | 0x46, _) => { view.fit(); redraw = true; }
+                        (0x31, Ok(image)) => { view.set_zoom(image, 1.0); redraw = true; }
+                        (0x2b | 0x3d, Ok(image)) => {
+                            view.zoom_by(image, ZOOM_STEP);
+                            redraw = true;
+                        }
+                        (0x2d, Ok(image)) => {
+                            view.zoom_by(image, 1.0 / ZOOM_STEP);
+                            redraw = true;
+                        }
+                        (0x72 | 0x52, Ok(_)) => {
+                            viewer.rotate();
+                            if let Ok(image) = &viewer.image { view.recentre(image); }
                             changed = true;
                         }
-                        0x2d => {
-                            viewer.fit = false;
-                            viewer.zoom = (viewer.zoom / 1.2).max(0.1);
-                            changed = true;
-                        }
-                        0x72 | 0x52 => { viewer.rotated = (viewer.rotated + 1) % 4; changed = true; }
-                        0x20 => { slideshow = !slideshow; last_slide = Instant::now(); }
-                        0xff1b | 0x71 | 0x51 => running = false,
+                        (0x20, _) => { slideshow = !slideshow; last_slide = Instant::now(); }
+                        (0xff1b | 0x71 | 0x51, _) => running = false,
                         _ => {}
                     }
                     if changed {
@@ -348,16 +352,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if slideshow && last_slide.elapsed() >= SLIDE_INTERVAL {
-            let next = (viewer.index + 1) % viewer.files.len();
-            if let Err(error) = viewer.load(next) { eprintln!("rpv: {error}"); }
+            viewer.load(viewer.next());
+            view.fit();
             set_title(&conn, window, &viewer.title())?;
             last_slide = Instant::now();
             redraw = true;
         }
 
         if redraw && running {
-            let pixels = viewer.render(width, height);
-            present(&conn, window, gc, &pixels, width, height, format, max_request)?;
+            let pixels = viewer.render(&view);
+            present(&conn, window, gc, &pixels, view.width, view.height, format, max_request)?;
             redraw = false;
         }
         thread::sleep(FRAME_INTERVAL);
