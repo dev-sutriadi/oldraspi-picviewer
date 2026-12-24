@@ -6,8 +6,8 @@ pub fn color(b: u8) -> Option<u32> {
     Some(match b {
         b'#' => 0x000000,
         b'w' => 0xffffff,
-        b'b' => 0x000080,
-        b't' => 0x008080,
+        b'b' => 0x296931,
+        b't' => 0x8c1842,
         b'c' => 0x00ffff,
         b'g' => 0x008000,
         b'y' => 0xffff00,
@@ -36,16 +36,7 @@ pub fn tool(cmd: Cmd) -> &'static [&'static str] {
 
 /// Application icon as `_NET_WM_ICON` data: 16x16 and 32x32.
 pub fn app_icon() -> Vec<u32> {
-    let mut out = Vec::new();
-    for zoom in [1usize, 2] {
-        let size = 16 * zoom;
-        out.extend([size as u32; 2]);
-        for i in 0..size * size {
-            let b = APP[i / size / zoom].as_bytes()[i % size / zoom];
-            out.push(color(b).map_or(0, |c| 0xff000000 | c));
-        }
-    }
-    out
+    crate::ruztpi::net_wm_icon()
 }
 
 pub const CHECK: [&str; 6] = [

@@ -1,4 +1,4 @@
-# OldRaspi Picture Viewer
+# Ruztpi Picture Viewer (`rpv`)
 
 A lightweight image viewer in classic Windows NT style for Alpine Linux on Raspberry Pi 1 (ARMv6) with X11. The window and framebuffer output use the same pure-Rust x11rb backend as RFM; no GTK, Qt, Xlib, or GPU toolkit is required.
 

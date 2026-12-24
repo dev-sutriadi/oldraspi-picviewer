@@ -3,6 +3,7 @@ mod draw;
 mod icons;
 mod load;
 mod open;
+mod ruztpi;
 mod view;
 mod x;
 
@@ -74,7 +75,7 @@ impl Viewer {
     }
 
     fn title(&self) -> String {
-        let app = tr("Penampil Gambar", "Picture Viewer");
+        let app = tr("Ruztpi Picture Viewer", "Ruztpi Picture Viewer");
         if self.files.is_empty() { app.into() } else { format!("{} - {app}", self.name()) }
     }
 }
@@ -663,7 +664,7 @@ impl App {
                 }
                 let version = concat!("rpv ", env!("CARGO_PKG_VERSION"));
                 for (i, line) in [
-                    tr("Penampil Gambar", "Picture Viewer"),
+                    tr("Ruztpi Picture Viewer", "Ruztpi Picture Viewer"),
                     version,
                     tr("Untuk Raspberry Pi 1 dan Alpine Linux", "For Raspberry Pi 1 and Alpine Linux"),
                     tr("Lisensi MIT", "MIT license"),
