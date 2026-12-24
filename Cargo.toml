@@ -1,6 +1,6 @@
 [package]
 name = "oldraspi-picture-viewer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 description = "A lightweight X11 picture viewer for Raspberry Pi 1"
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
+memmap2 = "0.9"
 x11rb = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "gif"] }
 

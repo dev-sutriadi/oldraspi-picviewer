@@ -1,15 +1,24 @@
 //! Zoom, pan and CPU rendering. Knows nothing about X11.
 use image::{imageops, imageops::FilterType, RgbImage};
 
-pub const BACKGROUND: u32 = 0x001b1f24;
+/// Workspace colour of classic Windows applications.
+pub const BACKGROUND: u32 = 0x00808080;
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 8.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Zoom {
+    /// Shrinks a large image to the window; a small one keeps its actual size.
+    Auto,
+    /// Fills the window, enlarging small images too.
+    Fit,
+    Fixed(f32),
+}
 
 pub struct View {
     pub width: usize,
     pub height: usize,
-    /// `None` fits the image to the window.
-    zoom: Option<f32>,
+    pub zoom: Zoom,
     /// Image point, in image pixels, shown at the window centre.
     centre: (f32, f32),
 }
@@ -19,18 +28,17 @@ type Span = (u32, u32, i64, u32);
 
 impl View {
     pub fn new(width: usize, height: usize) -> Self {
-        Self { width, height, zoom: None, centre: (0.0, 0.0) }
+        Self { width, height, zoom: Zoom::Auto, centre: (0.0, 0.0) }
     }
 
     pub fn scale(&self, image: &RgbImage) -> f32 {
         let (iw, ih) = image.dimensions();
-        self.zoom.unwrap_or_else(|| {
-            (self.width as f32 / iw as f32).min(self.height as f32 / ih as f32)
-        })
-    }
-
-    pub fn fit(&mut self) {
-        self.zoom = None;
+        let fit = (self.width as f32 / iw as f32).min(self.height as f32 / ih as f32);
+        match self.zoom {
+            Zoom::Auto => fit.min(1.0),
+            Zoom::Fit => fit,
+            Zoom::Fixed(zoom) => zoom,
+        }
     }
 
     /// Shows the middle of the image again without changing the zoom.
@@ -39,10 +47,10 @@ impl View {
     }
 
     pub fn set_zoom(&mut self, image: &RgbImage, zoom: f32) {
-        if self.zoom.is_none() {
+        if !matches!(self.zoom, Zoom::Fixed(_)) {
             self.recentre(image);
         }
-        self.zoom = Some(zoom);
+        self.zoom = Zoom::Fixed(zoom);
         self.clamp(image);
     }
 
@@ -50,12 +58,42 @@ impl View {
         let scale = self.scale(image);
         // The fitted scale can lie outside the limits; never jump towards them the wrong way.
         let zoom = (scale * factor).clamp(MIN_ZOOM.min(scale), MAX_ZOOM.max(scale));
-        self.set_zoom(image, zoom);
+        // Stop at 100% on the way, where the image is sharp.
+        let passes = (scale < 0.999 && zoom > 1.0) || (scale > 1.001 && zoom < 1.0);
+        self.set_zoom(image, if passes { 1.0 } else { zoom });
+    }
+
+    /// Size of the whole image at the current zoom, in window pixels.
+    pub fn content(&self, image: &RgbImage) -> (i32, i32) {
+        let scale = self.scale(image);
+        let size = |v: u32| ((v as f32 * scale).round() as i32).max(1);
+        (size(image.width()), size(image.height()))
+    }
+
+    /// Window pixels hidden to the left of and above the visible area.
+    pub fn scroll(&self, image: &RgbImage) -> (i32, i32) {
+        if !matches!(self.zoom, Zoom::Fixed(_)) {
+            return (0, 0);
+        }
+        let scale = self.scale(image);
+        let hidden = |centre: f32, window: usize| {
+            ((centre * scale - window as f32 / 2.0).round() as i32).max(0)
+        };
+        (hidden(self.centre.0, self.width), hidden(self.centre.1, self.height))
+    }
+
+    pub fn scroll_to(&mut self, image: &RgbImage, x: i32, y: i32) {
+        let scale = self.scale(image);
+        self.centre = (
+            (x as f32 + self.width as f32 / 2.0) / scale,
+            (y as f32 + self.height as f32 / 2.0) / scale,
+        );
+        self.clamp(image);
     }
 
     /// Moves the visible area by window pixels. Returns whether anything changed.
     pub fn pan(&mut self, image: &RgbImage, dx: f32, dy: f32) -> bool {
-        let Some(zoom) = self.zoom else { return false };
+        let Zoom::Fixed(zoom) = self.zoom else { return false };
         let before = self.centre;
         self.centre = (before.0 + dx / zoom, before.1 + dy / zoom);
         self.clamp(image);
@@ -72,7 +110,7 @@ impl View {
 
     /// Keeps the image edges at or outside the window edges, or centred when it is smaller.
     fn clamp(&mut self, image: &RgbImage) {
-        let Some(zoom) = self.zoom else { return };
+        let Zoom::Fixed(zoom) = self.zoom else { return };
         let axis = |centre: f32, size: u32, window: usize| {
             let (size, half) = (size as f32, window as f32 / zoom / 2.0);
             if size <= half * 2.0 { size / 2.0 } else { centre.clamp(half, size - half) }
@@ -93,12 +131,13 @@ impl View {
         (first, last - first, start as i64, ((end - start) as u32).max(1))
     }
 
-    pub fn render(&self, image: &RgbImage) -> Vec<u32> {
-        let mut output = vec![BACKGROUND; self.width * self.height];
+    /// `draft` picks the nearest pixels, which keeps scrolling quick on a slow CPU.
+    pub fn render(&self, image: &RgbImage, background: u32, draft: bool) -> Vec<u32> {
+        let mut output = vec![background; self.width * self.height];
         let scale = self.scale(image);
         let centre = match self.zoom {
-            Some(_) => self.centre,
-            None => (image.width() as f32 / 2.0, image.height() as f32 / 2.0),
+            Zoom::Fixed(_) => self.centre,
+            _ => (image.width() as f32 / 2.0, image.height() as f32 / 2.0),
         };
         let (sx, sw, left, tw) = Self::span(centre.0, image.width(), self.width, scale);
         let (sy, sh, top, th) = Self::span(centre.1, image.height(), self.height, scale);
@@ -109,7 +148,7 @@ impl View {
             (image, sx, sy)
         } else {
             let visible = imageops::crop_imm(image, sx, sy, sw, sh);
-            scaled = imageops::resize(&*visible, tw, th, FilterType::Triangle);
+            scaled = imageops::resize(&*visible, tw, th, if draft { FilterType::Nearest } else { FilterType::Triangle });
             (&scaled, 0, 0)
         };
         let columns = visible_range(left, tw, self.width);
@@ -148,7 +187,7 @@ mod tests {
     }
 
     fn ink_size(view: &View, image: &RgbImage) -> (usize, usize) {
-        let pixels = view.render(image);
+        let pixels = view.render(image, BACKGROUND, false);
         assert_eq!(pixels.len(), view.width * view.height);
         let hits: Vec<_> = (0..pixels.len())
             .filter(|&i| pixels[i] & 0xff > 0x80 && pixels[i] >> 16 < 0x80)
@@ -174,7 +213,7 @@ mod tests {
         let image = square(300, 300, 1);
         let mut view = View::new(100, 100);
         view.set_zoom(&image, 1.0);
-        assert_eq!(view.render(&image).iter().filter(|&&p| p == INK).count(), 1);
+        assert_eq!(view.render(&image, BACKGROUND, false).iter().filter(|&&p| p == INK).count(), 1);
     }
 
     #[test]
@@ -190,6 +229,37 @@ mod tests {
     }
 
     #[test]
+    fn small_images_grow_only_on_request() {
+        let image = square(50, 50, 10);
+        let mut view = View::new(100, 100);
+        assert_eq!(view.scale(&image), 1.0);
+        view.zoom = Zoom::Fit;
+        assert_eq!(view.scale(&image), 2.0);
+    }
+
+    #[test]
+    fn zooming_stops_at_actual_size() {
+        let image = square(100, 100, 10);
+        let mut view = View::new(100, 100);
+        view.set_zoom(&image, 0.9);
+        view.zoom_by(&image, 1.25);
+        assert_eq!(view.zoom, Zoom::Fixed(1.0));
+        view.zoom_by(&image, 1.25);
+        assert_eq!(view.zoom, Zoom::Fixed(1.25));
+    }
+
+    #[test]
+    fn scroll_positions_round_trip() {
+        let image = square(1000, 500, 10);
+        let mut view = View::new(200, 100);
+        assert_eq!(view.scroll(&image), (0, 0));
+        view.set_zoom(&image, 0.5);
+        assert_eq!((view.content(&image), view.scroll(&image)), ((500, 250), (150, 75)));
+        view.scroll_to(&image, 40, 9999);
+        assert_eq!(view.scroll(&image), (40, 150));
+    }
+
+    #[test]
     fn pan_stops_at_the_edges() {
         let image = square(300, 100, 10);
         let mut view = View::new(100, 100);
@@ -198,7 +268,7 @@ mod tests {
         assert!(view.pan(&image, 1000.0, 0.0));
         assert_eq!(view.centre, (250.0, 50.0));
         assert!(!view.pan(&image, 10.0, 10.0));
-        assert!(!view.render(&image).contains(&BACKGROUND));
+        assert!(!view.render(&image, BACKGROUND, false).contains(&BACKGROUND));
     }
 
     #[test]
@@ -219,12 +289,16 @@ mod tests {
             let image = RgbImage::new(iw, ih);
             for (w, h) in [(1, 1), (7, 300), (320, 240)] {
                 let mut view = View::new(w, h);
-                view.render(&image);
+                for zoom in [Zoom::Auto, Zoom::Fit] {
+                    view.zoom = zoom;
+                    view.render(&image, BACKGROUND, false);
+                }
                 for zoom in [0.1, 0.33, 1.0, 2.7, 8.0] {
                     view.set_zoom(&image, zoom);
                     for (dx, dy) in [(0.0, 0.0), (1e6, 1e6), (-1e6, -1e6)] {
                         view.pan(&image, dx, dy);
-                        view.render(&image);
+                        view.render(&image, BACKGROUND, false);
+                        view.render(&image, BACKGROUND, true);
                     }
                 }
             }
