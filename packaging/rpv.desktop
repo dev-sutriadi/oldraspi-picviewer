@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Penampil Gambar
+Name[en]=Picture Viewer
+Comment=Melihat gambar JPEG, PNG, BMP, dan GIF
+Comment[en]=View JPEG, PNG, BMP and GIF images
+Exec=rpv %f
+Icon=image-viewer
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/jpeg;image/png;image/bmp;image/gif;

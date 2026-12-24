@@ -105,3 +105,4 @@ jobs:
           files: |
             dist/oldraspi-picture-viewer-armv6-musl.tar.gz
             dist/oldraspi-picture-viewer-armv6-musl.tar.gz.sha256
+            packaging/rpv.desktop
