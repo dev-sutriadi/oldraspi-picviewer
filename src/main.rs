@@ -1,5 +1,4 @@
 mod chrome;
-mod draw;
 mod icons;
 mod load;
 mod ruztpi;
@@ -7,6 +6,9 @@ mod view;
 mod x;
 
 use chrome::{tr, Chrome, Cmd, Hit, Part, ScrollBar, State, BAR};
+use ruztpi_dialog::MessageBox;
+use ruztpi_ui::State as _;
+use ruztpi_ui::draw;
 use draw::{Canvas, Fonts, Rect, DARK, FACE, LINE_H};
 use image::{imageops, RgbImage};
 use ruztpi_dialog::{FileDialog, FileIcon, Outcome};
@@ -39,8 +41,6 @@ const DOUBLE_CLICK: u32 = 400;
 const ZOOM_STEP: f32 = 1.25;
 /// Pixels per scroll bar arrow or wheel step.
 const LINE: i32 = 32;
-const ABOUT: (i32, i32) = (340, 150);
-const ABOUT_OK: Rect = Rect { x: 130, y: 114, w: 80, h: 24 };
 
 struct Viewer {
     files: Vec<PathBuf>,
@@ -82,7 +82,7 @@ impl Viewer {
 enum Dialog {
     Open(Box<FileDialog>),
     /// Whether the OK button is held down.
-    About(bool),
+    About(Box<MessageBox>),
 }
 
 /// What the pointer drags or holds in the workspace.
@@ -138,7 +138,7 @@ impl App {
             );
         }
         let main = x.window(size.0, size.1, &viewer.title(), &icons::app_icon(), None)?;
-        let chrome = Chrome::new(&mut fonts);
+        let chrome = Chrome::new(&chrome::LAYOUT, &mut fonts);
         let mut app = App {
             x, fonts, main, chrome, viewer,
             view: View::new(1, 1),
@@ -357,7 +357,15 @@ impl App {
             Cmd::RotateLeft => self.rotate(false),
             Cmd::RotateRight => self.rotate(true),
             Cmd::About => {
-                self.show_dialog(Dialog::About(false), ABOUT, tr("Tentang rpv", "About rpv"))?;
+                let lines = [
+                    tr("Ruztpi Picture Viewer", "Ruztpi Picture Viewer"),
+                    concat!("rpv ", env!("CARGO_PKG_VERSION")),
+                    tr("Untuk Raspberry Pi 1 dan Alpine Linux", "For Raspberry Pi 1 and Alpine Linux"),
+                    tr("Lisensi MIT", "MIT license"),
+                ];
+                let about = MessageBox::about(tr("Tentang rpv", "About rpv"), &lines, &icons::app_icon());
+                let size = about.size();
+                self.show_dialog(Dialog::About(Box::new(about)), size, tr("Tentang rpv", "About rpv"))?;
             }
         }
         Ok(())
@@ -506,7 +514,7 @@ impl App {
                 let ctrl = u16::from(e.state) & u16::from(ModMask::CONTROL | ModMask::M1) != 0;
                 outcome = d.key(symbol, ctrl);
             }
-            (Event::KeyPress(_), Dialog::About(_)) if matches!(symbol, 0xff0d | 0xff1b | 0x20) => {
+            (Event::KeyPress(_), Dialog::About(b)) if b.key(symbol).is_some() => {
                 outcome = Outcome::Cancel;
             }
             (Event::ButtonPress(e), Dialog::Open(d)) => match e.detail {
@@ -517,8 +525,8 @@ impl App {
                 4 | 5 => d.wheel(e.detail == 5),
                 _ => {}
             },
-            (Event::ButtonPress(e), Dialog::About(held)) => {
-                *held = e.detail == 1 && ABOUT_OK.contains(e.event_x.into(), e.event_y.into());
+            (Event::ButtonPress(e), Dialog::About(b)) if e.detail == 1 => {
+                b.press(e.event_x.into(), e.event_y.into());
             }
             (Event::MotionNotify(e), Dialog::Open(d)) => d.motion(e.event_x.into(), e.event_y.into()),
             (Event::ButtonRelease(e), dialog) if e.detail == 1 => {
@@ -526,8 +534,8 @@ impl App {
                 let (x, y) = (e.event_x.into(), e.event_y.into());
                 match dialog {
                     Dialog::Open(d) => outcome = d.release(x, y),
-                    Dialog::About(held) => {
-                        if std::mem::take(held) && ABOUT_OK.contains(x, y) {
+                    Dialog::About(b) => {
+                        if b.release(x, y).is_some() {
                             outcome = Outcome::Cancel;
                         }
                     }
@@ -650,33 +658,15 @@ impl App {
             status[1] = format!("{} x {}", image.width(), image.height());
             status[2] = format!("{:.0}%", self.view.scale(image) * 100.0);
         }
-        self.chrome.draw(c, &mut self.fonts, &state, status.each_ref().map(String::as_str));
+        self.chrome.draw(c, &mut self.fonts, &state, &status.each_ref().map(String::as_str));
     }
 
     fn draw_dialog(&mut self) {
         let Some((surface, dialog)) = &mut self.dialog else { return };
-        let (c, f) = (&mut surface.canvas, &mut self.fonts);
+        let c = &mut surface.canvas;
         match dialog {
             Dialog::Open(d) => c.px.copy_from_slice(d.render()),
-            Dialog::About(held) => {
-                c.fill(Rect::new(0, 0, c.w, c.h), FACE);
-                for (i, &px) in icons::app_icon()[260..].iter().enumerate() {
-                    if px != 0 {
-                        c.set(20 + i as i32 % 32, 18 + i as i32 / 32, px & 0xffffff);
-                    }
-                }
-                let version = concat!("rpv ", env!("CARGO_PKG_VERSION"));
-                for (i, line) in [
-                    tr("Ruztpi Picture Viewer", "Ruztpi Picture Viewer"),
-                    version,
-                    tr("Untuk Raspberry Pi 1 dan Alpine Linux", "For Raspberry Pi 1 and Alpine Linux"),
-                    tr("Lisensi MIT", "MIT license"),
-                ].iter().enumerate() {
-                    f.text(c, 68, 18 + i as i32 * 18, line, DARK);
-                }
-                c.rule(10, 100, c.w - 20);
-                draw::button(c, f, ABOUT_OK, "OK", *held);
-            }
+            Dialog::About(b) => c.px.copy_from_slice(b.render()),
         }
     }
 
